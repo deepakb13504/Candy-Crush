@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Candy Crush</title>
+
+    <link rel="stylesheet" href="candy.css">
+    <script src="candy.js"></script>
+</head>
+
+<body>
+
+    <div id="game-container">
+
+        <h1>🍬 Candy Crush Game</h1>
+
+        <!-- GAME INFO -->
+        <div id="info">
+            <div>Score: <span id="score">0</span></div>
+            <div>Difficulty: <span id="level">Easy</span></div>
+            <div>Moves: <span id="moves">0</span></div>
+            <div>Time: <span id="time">0</span>s</div>
+            <div>Target: <span id="target">0</span></div>
+        </div>
+
+        <!-- DIFFICULTY BUTTONS -->
+        <div id="controls">
+            <button onclick="startLevel('easy')" style="background: linear-gradient(135deg, #4CAF50, #45a049);">🌟 Easy</button>
+            <button onclick="startLevel('medium')" style="background: linear-gradient(135deg, #FF9800, #F57C00);">⭐ Medium</button>
+            <button onclick="startLevel('hard')" style="background: linear-gradient(135deg, #9C27B0, #7B1FA2);">💎 Hard</button>
+        </div>
+
+        <div id="board"></div>
+
+    </div>
+
+</body>
+</html>
