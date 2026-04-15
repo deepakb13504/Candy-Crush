@@ -65,7 +65,7 @@ class Tile {
     }
     
     isSpecial() {
-        return this.type !== "normal" && this.type !== "choco";
+        return this.type !== "normal";
     }
 }
 
@@ -327,9 +327,8 @@ function clearInitialMatches() {
 
 function findAllMatches() {
     let allMatches = [];
-    let matchedTiles = new Set();
     
-    // Horizontal matches
+    // Horizontal matches - collect ALL matches even if they overlap
     for (let r = 0; r < rows; r++) {
         for (let c = 0; c < columns - 2; c++) {
             let tile = board[r][c];
@@ -345,18 +344,16 @@ function findAllMatches() {
             }
             
             if (match.length >= 3) {
-                let alreadyMatched = match.some(t => matchedTiles.has(t.getId()));
-                if (!alreadyMatched) {
-                    match.forEach(t => matchedTiles.add(t.getId()));
-                    match.orientation = "horizontal";
-                    allMatches.push(match);
-                }
+                match.orientation = "horizontal";
+                // Sort match spatially (by column for horizontal matches)
+                match.sort((a, b) => a.col - b.col);
+                allMatches.push(match);
                 c = nextC - 1;
             }
         }
     }
     
-    // Vertical matches
+    // Vertical matches - collect ALL matches even if they overlap
     for (let c = 0; c < columns; c++) {
         for (let r = 0; r < rows - 2; r++) {
             let tile = board[r][c];
@@ -372,20 +369,39 @@ function findAllMatches() {
             }
             
             if (match.length >= 3) {
-                let alreadyMatched = match.some(t => matchedTiles.has(t.getId()));
-                if (!alreadyMatched) {
-                    match.forEach(t => matchedTiles.add(t.getId()));
-                    match.orientation = "vertical";
-                    allMatches.push(match);
-                }
+                match.orientation = "vertical";
+                // Sort match spatially (by row for vertical matches)
+                match.sort((a, b) => a.row - b.row);
+                allMatches.push(match);
                 r = nextR - 1;
             }
         }
     }
     
-    // L/T shapes
+    // L/T shapes - detect intersections between horizontal and vertical matches
     let ltShapes = findIntersectionShapes(allMatches);
-    allMatches = allMatches.concat(ltShapes);
+    
+    // If L/T shapes found, we need to handle them specially
+    if (ltShapes.length > 0) {
+        // Create a new match list that prioritizes L/T shapes
+        let finalMatches = [...ltShapes];
+        
+        // Track which tiles are covered by L/T shapes
+        let ltTiles = new Set();
+        ltShapes.forEach(shape => {
+            shape.forEach(tile => ltTiles.add(tile.getId()));
+        });
+        
+        // Add regular matches that don't overlap with L/T shapes
+        allMatches.forEach(match => {
+            let overlapsWithLT = match.some(tile => ltTiles.has(tile.getId()));
+            if (!overlapsWithLT) {
+                finalMatches.push(match);
+            }
+        });
+        
+        return finalMatches;
+    }
     
     return allMatches;
 }
@@ -398,24 +414,34 @@ function findIntersectionShapes(matches) {
     
     horizontalMatches.forEach(hMatch => {
         verticalMatches.forEach(vMatch => {
-            let commonTile = null;
+            // Find ALL common tiles between this horizontal and vertical match
+            let commonTiles = [];
             
             for (let hTile of hMatch) {
                 for (let vTile of vMatch) {
                     if (hTile.getId() === vTile.getId()) {
-                        commonTile = hTile;
+                        commonTiles.push(hTile);
                         break;
                     }
                 }
-                if (commonTile) break;
             }
             
-            if (commonTile && !processedIntersections.has(commonTile.getId())) {
+            // If there's at least one common tile, this forms an L/T shape
+            if (commonTiles.length > 0) {
+                // Use the first common tile as the intersection point
+                let commonTile = commonTiles[0];
+                
+                // Skip if we've already processed an intersection at this tile
+                if (processedIntersections.has(commonTile.getId())) {
+                    return;
+                }
+                
                 processedIntersections.add(commonTile.getId());
                 
                 let combinedShape = [];
                 let seen = new Set();
                 
+                // Add all tiles from horizontal match
                 hMatch.forEach(tile => {
                     if (!seen.has(tile.getId())) {
                         combinedShape.push(tile);
@@ -423,6 +449,7 @@ function findIntersectionShapes(matches) {
                     }
                 });
                 
+                // Add all tiles from vertical match (excluding duplicates)
                 vMatch.forEach(tile => {
                     if (!seen.has(tile.getId())) {
                         combinedShape.push(tile);
@@ -638,7 +665,7 @@ function clearAllCandies() {
             if (!board[r][c].isBlank()) {
                 board[r][c].color = "blank";
                 board[r][c].type = "normal";
-                updateTileElement(board[r][c]);
+                // Don't update element immediately - let cascade animation handle it
             }
         }
     }
@@ -667,7 +694,10 @@ function activateSpecial(tile, targetColor = null) {
             break;
         case "choco": 
             let colorToRemove = targetColor || tile.color;
-            removeAllColor(colorToRemove);
+            // Safety check: ensure we have a valid color
+            if (colorToRemove && colorToRemove !== "blank") {
+                removeAllColor(colorToRemove);
+            }
             break;
     }
 }
@@ -712,6 +742,11 @@ function explode3x3(tile) {
 }
 
 function removeAllColor(color, convertTo = null) {
+    // Safety check: don't process invalid colors
+    if (!color || color === "blank") {
+        return;
+    }
+    
     for (let r = 0; r < rows; r++) {
         for (let c = 0; c < columns; c++) {
             let tile = board[r][c];
