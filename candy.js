@@ -1,54 +1,102 @@
-// ==================== GAME CONFIGURATION ====================
-var candies = ["Blue", "Orange", "Green", "Yellow", "Red", "Purple"];
-var board = [];
-var rows = 9;
-var columns = 9;
-var score = 0;
+var candyColors = ["Blue", "Orange", "Green", "Yellow", "Red", "Purple"];
+var gameBoard = [];
+var boardRows = 9;
+var boardColumns = 9;
+var currentScore = 0;
+var selectedTile;
+var targetTile;
 
-var currTile;
-var otherTile;
-
-// Difficulty configuration
-var difficultyConfig = {
-    easy: { 
-        moves: 30, 
-        time: 120, 
-        targetScore: 1000, 
-        name: "Easy"
-    },
-    medium: { 
-        moves: 25, 
-        time: 90, 
-        targetScore: 2000, 
-        name: "Medium"
-    },
-    hard: { 
-        moves: 20, 
-        time: 60, 
-        targetScore: 3500, 
-        name: "Hard"
-    }
+var difficultySettings = {
+    easy: { moves: 30, time: 120, targetScore: 1000, name: "Easy" },
+    medium: { moves: 25, time: 90, targetScore: 2000, name: "Medium" },
+    hard: { moves: 20, time: 60, targetScore: 3500, name: "Hard" }
 };
 
-var currentDifficulty = "easy";
-var movesLeft;
-var timeLeft;
-var timerInterval;
-var gameActive = true;
+var highScores = {
+    easy: localStorage.getItem("candyCrushHighScore_easy") ? parseInt(localStorage.getItem("candyCrushHighScore_easy")) : 0,
+    medium: localStorage.getItem("candyCrushHighScore_medium") ? parseInt(localStorage.getItem("candyCrushHighScore_medium")) : 0,
+    hard: localStorage.getItem("candyCrushHighScore_hard") ? parseInt(localStorage.getItem("candyCrushHighScore_hard")) : 0
+};
 
-// Enhanced state machine
-var gameState = "idle";
-var cascadeCounter = 0;
-const MAX_CASCADES = 30;
+var chosenDifficulty = "easy";
+var movesRemaining;
+var timeRemaining;
+var gameTimer;
+var isGameActive = true;
 
-// Animation system
-var animationQueue = [];
-var isAnimating = false;
-const ANIMATION_DURATION = 300; // ms
+// game state stuff
+var currentGameState = "idle";
+var cascadeCount = 0;
+var maxCascades = 30;
 
-// ==================== DATA MODEL ====================
+// animation queue stuff
+var queuedAnimations = [];
+var isPlayingAnimation = false;
+var animationDuration = 300;
+
+// audio context for sound effects
+var soundContext = null;
+
+function initAudio() {
+    if (!soundContext) {
+        soundContext = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    return soundContext;
+}
+
+// play crush sound effect
+function playCrushSound(crushCount) {
+    crushCount = crushCount || 3;
+    try {
+        var ctx = initAudio();
+        if (ctx.state === 'suspended') ctx.resume();
+        var baseFreq = 300 + Math.random() * 200;
+        var duration = 0.1 + (crushCount * 0.02);
+        
+        for (var i = 0; i < Math.min(crushCount, 5); i++) {
+            var osc = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.frequency.setValueAtTime(baseFreq + (i * 100), ctx.currentTime + i * 0.05);
+            osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.5, ctx.currentTime + i * 0.05 + duration);
+            osc.type = 'sine';
+            gain.gain.setValueAtTime(0.3, ctx.currentTime + i * 0.05);
+            gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + i * 0.05 + duration);
+            osc.start(ctx.currentTime + i * 0.05);
+            osc.stop(ctx.currentTime + i * 0.05 + duration);
+        }
+    } catch (e) {}
+}
+
+// play special candy sound
+function playSpecialSound() {
+    try {
+        var ctx = initAudio();
+        if (ctx.state === 'suspended') ctx.resume();
+        
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        
+        osc.frequency.setValueAtTime(523.25, ctx.currentTime);
+        osc.frequency.setValueAtTime(659.25, ctx.currentTime + 0.1);
+        osc.frequency.setValueAtTime(783.99, ctx.currentTime + 0.2);
+        osc.type = 'square';
+        
+        gain.gain.setValueAtTime(0.2, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+        
+        osc.start(ctx.currentTime);
+        osc.stop(ctx.currentTime + 0.3);
+    } catch (e) {}
+}
+
+// tile class to represent each candy on board
 class Tile {
-    constructor(row, col, color, type = "normal") {
+    constructor(row, col, color, type) {
+        type = type || "normal";
         this.row = row;
         this.col = col;
         this.color = color;
@@ -57,7 +105,7 @@ class Tile {
     }
     
     getId() {
-        return `${this.row}-${this.col}`;
+        return this.row + "-" + this.col;
     }
     
     isBlank() {
@@ -69,17 +117,18 @@ class Tile {
     }
 }
 
-// ==================== ANIMATION SYSTEM ====================
+// animation controller class
 class AnimationController {
-    static async animateClear(tiles) {
-        let promises = tiles.map(tile => {
-            return new Promise(resolve => {
+    // animate clear effect
+    static async animateClear(tilesToAnimate) {
+        var promises = tilesToAnimate.map(function(tile) {
+            return new Promise(function(resolve) {
                 if (tile.element) {
                     tile.element.classList.add('candy-clear');
-                    setTimeout(() => {
+                    setTimeout(function() {
                         tile.element.classList.remove('candy-clear');
                         resolve();
-                    }, ANIMATION_DURATION);
+                    }, animationDuration);
                 } else {
                     resolve();
                 }
@@ -88,25 +137,22 @@ class AnimationController {
         await Promise.all(promises);
     }
     
+    // animate fall effect
     static async animateFall(board) {
-        let promises = [];
-        
-        for (let c = 0; c < columns; c++) {
-            let writeRow = rows - 1;
-            
-            for (let r = rows - 1; r >= 0; r--) {
+        var promises = [];
+        for (var c = 0; c < boardColumns; c++) {
+            var writeRow = boardRows - 1;
+            for (var r = boardRows - 1; r >= 0; r--) {
                 if (!board[r][c].isBlank()) {
                     if (r !== writeRow && !board[writeRow][c].element.classList.contains('candy-fall')) {
-                        let tile = board[r][c];
-                        let distance = (writeRow - r) * 50; // 50px per row
-                        
-                        promises.push(new Promise(resolve => {
+                        var tile = board[r][c];
+                        var distance = (writeRow - r) * 50;
+                        promises.push(new Promise(function(resolve) {
                             tile.element.classList.add('candy-fall');
-                            tile.element.style.transform = `translateY(${distance}px)`;
-                            
-                            setTimeout(() => {
+                            tile.element.style.transform = "translateY(" + distance + "px)";
+                            setTimeout(function() {
                                 tile.element.style.transform = 'translateY(0)';
-                                setTimeout(() => {
+                                setTimeout(function() {
                                     tile.element.classList.remove('candy-fall');
                                     resolve();
                                 }, 300);
@@ -117,20 +163,21 @@ class AnimationController {
                 }
             }
         }
-        
         await Promise.all(promises);
     }
     
+    // animate fall with distances
     static async animateFallWithDistances(fallDistances) {
-        let promises = fallDistances.map(({tile, distance}) => {
-            return new Promise(resolve => {
+        var promises = fallDistances.map(function(obj) {
+            var tile = obj.tile;
+            var distance = obj.distance;
+            return new Promise(function(resolve) {
                 if (tile.element) {
                     tile.element.classList.add('candy-fall');
-                    tile.element.style.transform = `translateY(${distance}px)`;
-                    
-                    setTimeout(() => {
+                    tile.element.style.transform = "translateY(" + distance + "px)";
+                    setTimeout(function() {
                         tile.element.style.transform = 'translateY(0)';
-                        setTimeout(() => {
+                        setTimeout(function() {
                             tile.element.classList.remove('candy-fall');
                             resolve();
                         }, 300);
@@ -140,19 +187,19 @@ class AnimationController {
                 }
             });
         });
-        
         await Promise.all(promises);
     }
     
+    // animate create effect
     static async animateCreate(tiles) {
-        let promises = tiles.map(tile => {
-            return new Promise(resolve => {
+        var promises = tiles.map(function(tile) {
+            return new Promise(function(resolve) {
                 if (tile.element) {
                     tile.element.classList.add('candy-create');
-                    setTimeout(() => {
+                    setTimeout(function() {
                         tile.element.classList.remove('candy-create');
                         resolve();
-                    }, ANIMATION_DURATION);
+                    }, animationDuration);
                 } else {
                     resolve();
                 }
@@ -161,12 +208,12 @@ class AnimationController {
         await Promise.all(promises);
     }
     
+    // animate swap effect
     static async animateSwap(tile1, tile2) {
-        return new Promise(resolve => {
+        return new Promise(function(resolve) {
             tile1.element.classList.add('candy-swap');
             tile2.element.classList.add('candy-swap');
-            
-            setTimeout(() => {
+            setTimeout(function() {
                 tile1.element.classList.remove('candy-swap');
                 tile2.element.classList.remove('candy-swap');
                 resolve();
@@ -175,112 +222,114 @@ class AnimationController {
     }
 }
 
-// ==================== INITIALIZATION ====================
-window.onload = function () {
-    startLevel('easy');
+// init game when page loads
+window.onload = function() {
+    startLevel('easy', true);
+    document.addEventListener('click', function() { initAudio(); }, { once: true });
+    document.addEventListener('touchstart', function() { initAudio(); }, { once: true });
 };
 
-function startLevel(difficulty) {
-    if (timerInterval) clearInterval(timerInterval);
-    
-    currentDifficulty = difficulty;
-    board = [];
-    score = 0;
-    gameActive = true;
-    gameState = "idle";
-    cascadeCounter = 0;
-    animationQueue = [];
-    isAnimating = false;
+// start a new level
+function startLevel(difficulty, resetScore = true) {
+    if (gameTimer) clearInterval(gameTimer);
+    chosenDifficulty = difficulty;
+    gameBoard = [];
+    if (resetScore) {
+        currentScore = 0;
+    }
+    isGameActive = true;
+    currentGameState = "idle";
+    cascadeCount = 0;
+    queuedAnimations = [];
+    isPlayingAnimation = false;
     
     var boardElement = document.getElementById("board");
     if (boardElement) boardElement.innerHTML = "";
     
-    movesLeft = difficultyConfig[currentDifficulty].moves;
-    timeLeft = difficultyConfig[currentDifficulty].time;
-    
+    movesRemaining = difficultySettings[chosenDifficulty].moves;
+    timeRemaining = difficultySettings[chosenDifficulty].time;
     updateUI();
     startTimer();
     createBoard();
 }
 
-// ==================== UI FUNCTIONS ====================
-function updateUI() {
-    var movesElem = document.getElementById("moves");
-    var timeElem = document.getElementById("time");
-    var levelElem = document.getElementById("level");
-    var scoreElem = document.getElementById("score");
-    var targetElem = document.getElementById("target");
-    
-    if (movesElem) movesElem.innerText = movesLeft;
-    if (timeElem) timeElem.innerText = timeLeft;
-    if (levelElem) levelElem.innerText = difficultyConfig[currentDifficulty].name;
-    if (scoreElem) scoreElem.innerText = score;
-    if (targetElem) targetElem.innerText = difficultyConfig[currentDifficulty].targetScore;
-}
+    // update UI elements
+    function updateUI() {
+        var movesElem = document.getElementById("moves");
+        var timeElem = document.getElementById("time");
+        var levelElem = document.getElementById("level");
+        var scoreElem = document.getElementById("score");
+        var targetElem = document.getElementById("target");
+        var highScoreElem = document.getElementById("highScore");
+        if (movesElem) movesElem.innerText = movesRemaining;
+        if (timeElem) timeElem.innerText = timeRemaining;
+        if (levelElem) levelElem.innerText = difficultySettings[chosenDifficulty].name;
+        if (scoreElem) scoreElem.innerText = currentScore;
+        if (targetElem) targetElem.innerText = difficultySettings[chosenDifficulty].targetScore;
+        if (highScoreElem) highScoreElem.innerText = highScores[chosenDifficulty];
+    }
 
+// start game timer
 function startTimer() {
-    clearInterval(timerInterval);
-    timerInterval = setInterval(() => {
-        if (!gameActive) return;
-        timeLeft--;
+    clearInterval(gameTimer);
+    gameTimer = setInterval(function() {
+        if (!isGameActive) return;
+        timeRemaining--;
         updateUI();
-        if (timeLeft <= 0) {
-            endGame("⏱ Time Up!");
-        }
+        if (timeRemaining <= 0) { endGame("Time Up!"); }
     }, 1000);
 }
 
-// ==================== BOARD CREATION ====================
+// create game board
 function createBoard() {
-    for (let r = 0; r < rows; r++) {
-        let row = [];
-        for (let c = 0; c < columns; c++) {
-            let tile = new Tile(r, c, randomCandy());
-            let element = createTileElement(tile);
+    for (var r = 0; r < boardRows; r++) {
+        var row = [];
+        for (var c = 0; c < boardColumns; c++) {
+            var tile = new Tile(r, c, randomCandy());
+            var element = createTileElement(tile);
             document.getElementById("board").append(element);
             tile.element = element;
             row.push(tile);
         }
-        board.push(row);
+        gameBoard.push(row);
     }
-    
-    setTimeout(() => {
-        clearInitialMatches();
-    }, 100);
+    setTimeout(function() { clearInitialMatches(); }, 100);
 }
 
+// create tile element
 function createTileElement(tile) {
-    let element = document.createElement("img");
+    var element = document.createElement("img");
     element.id = tile.getId();
     element.draggable = true;
     element.src = getImage(tile.color, tile.type);
     
-    element.addEventListener("dragstart", (e) => {
-        if (!gameActive || gameState !== "idle") {
+    element.addEventListener("dragstart", function(e) {
+        if (!isGameActive || currentGameState !== "idle") {
             e.preventDefault();
             return false;
         }
-        currTile = tile;
+        selectedTile = tile;
     });
     
-    element.addEventListener("dragover", (e) => {
+    element.addEventListener("dragover", function(e) {
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
     });
     
-    element.addEventListener("drop", (e) => {
+    element.addEventListener("drop", function(e) {
         e.preventDefault();
-        otherTile = tile;
+        targetTile = tile;
     });
     
-    element.addEventListener("dragend", () => {
-        if (!gameActive || gameState !== "idle" || !currTile || !otherTile) return;
-        handleSwap(currTile, otherTile);
+    element.addEventListener("dragend", function() {
+        if (!isGameActive || currentGameState !== "idle" || !selectedTile || !targetTile) return;
+        handleSwap(selectedTile, targetTile);
     });
     
     return element;
 }
 
+// update tile element image
 function updateTileElement(tile) {
     if (tile.element) {
         if (!tile.isBlank()) {
@@ -291,33 +340,33 @@ function updateTileElement(tile) {
     }
 }
 
+// get image path for candy
 function getImage(color, type) {
     if (color === "blank") return "./images/blank.png";
     if (type === "choco") return "./images/Choco.png";
-    if (type === "striped-h") return `./images/${color}-Striped-Horizontal.png`;
-    if (type === "striped-v") return `./images/${color}-Striped-Vertical.png`;
-    if (type === "wrapped") return `./images/${color}-Wrapped.png`;
-    return `./images/${color}.png`;
+    if (type === "striped-h") return "./images/" + color + "-Striped-Horizontal.png";
+    if (type === "striped-v") return "./images/" + color + "-Striped-Vertical.png";
+    if (type === "wrapped") return "./images/" + color + "-Wrapped.png";
+    return "./images/" + color + ".png";
 }
 
+// get random candy color
 function randomCandy() {
-    return candies[Math.floor(Math.random() * candies.length)];
+    return candyColors[Math.floor(Math.random() * candyColors.length)];
 }
 
-// ==================== MATCH DETECTION ====================
+// clear initial matches on board setup
 function clearInitialMatches() {
-    let matches = findAllMatches();
-    
+    var matches = findAllMatches();
     if (matches.length > 0) {
-        matches.forEach(match => {
-            match.forEach(tile => {
+        matches.forEach(function(match) {
+            match.forEach(function(tile) {
                 tile.color = "blank";
                 tile.type = "normal";
                 updateTileElement(tile);
             });
         });
-        
-        setTimeout(() => {
+        setTimeout(function() {
             applyGravity();
             refillBoard();
             clearInitialMatches();
@@ -325,138 +374,111 @@ function clearInitialMatches() {
     }
 }
 
+// find all matches on board
 function findAllMatches() {
-    let allMatches = [];
+    var allMatches = [];
     
-    // Horizontal matches - collect ALL matches even if they overlap
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns - 2; c++) {
-            let tile = board[r][c];
+    // check horizontal matches
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns - 2; c++) {
+            var tile = gameBoard[r][c];
             if (tile.isBlank()) continue;
             
-            let match = [tile];
-            let nextC = c + 1;
-            
-            while (nextC < columns && !board[r][nextC].isBlank() && 
-                   board[r][nextC].color === tile.color) {
-                match.push(board[r][nextC]);
+            var match = [tile];
+            var nextC = c + 1;
+            while (nextC < boardColumns && !gameBoard[r][nextC].isBlank() && gameBoard[r][nextC].color === tile.color) {
+                match.push(gameBoard[r][nextC]);
                 nextC++;
             }
-            
             if (match.length >= 3) {
                 match.orientation = "horizontal";
-                // Sort match spatially (by column for horizontal matches)
-                match.sort((a, b) => a.col - b.col);
+                match.sort(function(a, b) { return a.col - b.col; });
                 allMatches.push(match);
                 c = nextC - 1;
             }
         }
     }
     
-    // Vertical matches - collect ALL matches even if they overlap
-    for (let c = 0; c < columns; c++) {
-        for (let r = 0; r < rows - 2; r++) {
-            let tile = board[r][c];
+    // check vertical matches
+    for (var c = 0; c < boardColumns; c++) {
+        for (var r = 0; r < boardRows - 2; r++) {
+            var tile = gameBoard[r][c];
             if (tile.isBlank()) continue;
             
-            let match = [tile];
-            let nextR = r + 1;
-            
-            while (nextR < rows && !board[nextR][c].isBlank() && 
-                   board[nextR][c].color === tile.color) {
-                match.push(board[nextR][c]);
+            var match = [tile];
+            var nextR = r + 1;
+            while (nextR < boardRows && !gameBoard[nextR][c].isBlank() && gameBoard[nextR][c].color === tile.color) {
+                match.push(gameBoard[nextR][c]);
                 nextR++;
             }
-            
             if (match.length >= 3) {
                 match.orientation = "vertical";
-                // Sort match spatially (by row for vertical matches)
-                match.sort((a, b) => a.row - b.row);
+                match.sort(function(a, b) { return a.row - b.row; });
                 allMatches.push(match);
                 r = nextR - 1;
             }
         }
     }
     
-    // L/T shapes - detect intersections between horizontal and vertical matches
-    let ltShapes = findIntersectionShapes(allMatches);
-    
-    // If L/T shapes found, we need to handle them specially
+    // check L/T shapes
+    var ltShapes = findIntersectionShapes(allMatches);
     if (ltShapes.length > 0) {
-        // Create a new match list that prioritizes L/T shapes
-        let finalMatches = [...ltShapes];
+        var finalMatches = ltShapes.slice(); // Copy L/T shapes
         
-        // Track which tiles are covered by L/T shapes
-        let ltTiles = new Set();
-        ltShapes.forEach(shape => {
-            shape.forEach(tile => ltTiles.add(tile.getId()));
+        var ltTiles = new Set();
+        ltShapes.forEach(function(shape) {
+            shape.forEach(function(tile) { ltTiles.add(tile.getId()); });
         });
         
-        // Add regular matches that don't overlap with L/T shapes
-        allMatches.forEach(match => {
-            let overlapsWithLT = match.some(tile => ltTiles.has(tile.getId()));
-            if (!overlapsWithLT) {
-                finalMatches.push(match);
+        allMatches.forEach(function(match) {
+            var overlapsWithLT = match.some(function(tile) { return ltTiles.has(tile.getId()); });
+            if (!overlapsWithLT) { 
+                finalMatches.push(match); 
             }
         });
-        
         return finalMatches;
     }
     
     return allMatches;
 }
 
+// find L/T shapes from intersection of matches
 function findIntersectionShapes(matches) {
-    let horizontalMatches = matches.filter(m => m.orientation === "horizontal");
-    let verticalMatches = matches.filter(m => m.orientation === "vertical");
-    let intersectionShapes = [];
-    let processedIntersections = new Set();
+    var horizontalMatches = matches.filter(function(m) { return m.orientation === "horizontal"; });
+    var verticalMatches = matches.filter(function(m) { return m.orientation === "vertical"; });
+    var intersectionShapes = [];
+    var processedIntersections = new Set();
     
-    horizontalMatches.forEach(hMatch => {
-        verticalMatches.forEach(vMatch => {
-            // Find ALL common tiles between this horizontal and vertical match
-            let commonTiles = [];
-            
-            for (let hTile of hMatch) {
-                for (let vTile of vMatch) {
+    horizontalMatches.forEach(function(hMatch) {
+        verticalMatches.forEach(function(vMatch) {
+            var commonTiles = [];
+            for (var hTile of hMatch) {
+                for (var vTile of vMatch) {
                     if (hTile.getId() === vTile.getId()) {
                         commonTiles.push(hTile);
                         break;
                     }
                 }
             }
-            
-            // If there's at least one common tile, this forms an L/T shape
             if (commonTiles.length > 0) {
-                // Use the first common tile as the intersection point
-                let commonTile = commonTiles[0];
-                
-                // Skip if we've already processed an intersection at this tile
-                if (processedIntersections.has(commonTile.getId())) {
-                    return;
-                }
-                
+                var commonTile = commonTiles[0];
+                if (processedIntersections.has(commonTile.getId())) { return; }
                 processedIntersections.add(commonTile.getId());
                 
-                let combinedShape = [];
-                let seen = new Set();
-                
-                // Add all tiles from horizontal match
-                hMatch.forEach(tile => {
+                var combinedShape = [];
+                var seen = new Set();
+                hMatch.forEach(function(tile) {
                     if (!seen.has(tile.getId())) {
                         combinedShape.push(tile);
                         seen.add(tile.getId());
                     }
                 });
-                
-                // Add all tiles from vertical match (excluding duplicates)
-                vMatch.forEach(tile => {
+                vMatch.forEach(function(tile) {
                     if (!seen.has(tile.getId())) {
                         combinedShape.push(tile);
                         seen.add(tile.getId());
                     }
                 });
-                
                 combinedShape.isLorT = true;
                 combinedShape.intersectionTile = commonTile;
                 intersectionShapes.push(combinedShape);
@@ -467,111 +489,95 @@ function findIntersectionShapes(matches) {
     return intersectionShapes;
 }
 
+// analyze match type
 function analyzeMatch(match) {
-    if (match.isLorT) {
-        return { type: "L/T", length: match.length };
-    }
-    
-    if (match.length >= 5) {
-        return { type: "5-row", orientation: match.orientation };
-    } else if (match.length === 4) {
-        return { type: "4-row", orientation: match.orientation };
-    } else if (match.length === 3) {
-        return { type: "3-row", orientation: match.orientation };
-    }
-    
+    if (match.isLorT) { return { type: "L/T", length: match.length }; }
+    if (match.length >= 5) { return { type: "5-row", orientation: match.orientation }; }
+    if (match.length === 4) { return { type: "4-row", orientation: match.orientation }; }
+    if (match.length === 3) { return { type: "3-row", orientation: match.orientation }; }
     return { type: "unknown", length: match.length };
 }
 
-// ==================== SWAP & MATCH PROCESSING ====================
+// handle tile swap
 async function handleSwap(tile1, tile2) {
-    let [r1, c1] = [tile1.row, tile1.col];
-    let [r2, c2] = [tile2.row, tile2.col];
+    var r1 = tile1.row, c1 = tile1.col;
+    var r2 = tile2.row, c2 = tile2.col;
     
     if (Math.abs(r1 - r2) + Math.abs(c1 - c2) !== 1) {
         resetDrag();
         return;
     }
     
-    gameState = "swapping";
-    
-    // Animate swap
+    currentGameState = "swapping";
     await AnimationController.animateSwap(tile1, tile2);
-    
-    // Perform swap
     swapTiles(tile1, tile2);
     
-    let hasMatch = checkBoardForMatches();
+    var hasMatch = checkBoardForMatches();
+    var specialsInvolved = [];
+    if (tile1.type !== "normal") specialsInvolved.push(tile1);
+    if (tile2.type !== "normal") specialsInvolved.push(tile2);
     
-    if (!hasMatch) {
+    // If no regular match AND no special candies are involved, swap back
+    if (!hasMatch && specialsInvolved.length === 0) {
         swapTiles(tile1, tile2);
-        gameState = "idle";
+        currentGameState = "idle";
         resetDrag();
         return;
     }
     
-    movesLeft--;
+    // Process the valid swap (either has match or involves special candies)
+    movesRemaining--;
     updateUI();
-    
-    if (movesLeft <= 0) {
-        gameState = "checking";
-        setTimeout(() => {
-            if (!checkWinCondition()) {
-                endGame("❌ No Moves Left!");
-            }
+    if (movesRemaining <= 0) {
+        currentGameState = "checking";
+        setTimeout(function() {
+            if (!checkWinCondition()) { endGame("No Moves Left!"); }
         }, 300);
     }
     
-    let specialsInvolved = [];
-    if (tile1.type !== "normal") specialsInvolved.push(tile1);
-    if (tile2.type !== "normal") specialsInvolved.push(tile2);
-    
+    // Activate special candies if involved
     if (specialsInvolved.length > 0) {
-        gameState = "activating";
+        currentGameState = "activating";
         activateSpecialCombination(specialsInvolved, tile1, tile2);
+        playSpecialSound();
     }
     
     resetDrag();
-    
-    setTimeout(() => {
-        processCascade();
-    }, 200);
+    setTimeout(function() { processCascade(); }, 200);
 }
 
+// swap two tiles
 function swapTiles(tile1, tile2) {
-    let tempColor = tile1.color;
-    let tempType = tile1.type;
-    
+    var tempColor = tile1.color;
+    var tempType = tile1.type;
     tile1.color = tile2.color;
     tile1.type = tile2.type;
-    
     tile2.color = tempColor;
     tile2.type = tempType;
-    
     updateTileElement(tile1);
     updateTileElement(tile2);
 }
 
+// reset drag variables
 function resetDrag() {
-    currTile = null;
-    otherTile = null;
+    selectedTile = null;
+    targetTile = null;
 }
 
-// ==================== SPECIAL CANDY SYSTEM ====================
+// activate special combination
 function activateSpecialCombination(specials, tile1, tile2) {
     if (specials.length === 2) {
         activateSpecialCombo(specials[0], specials[1]);
-        specials.forEach(t => {
+        specials.forEach(function(t) {
             t.color = "blank";
             t.type = "normal";
-            // Don't update element immediately - let cascade animation handle it
         });
     } else if (specials.length === 1) {
-        let special = specials[0];
-        let otherTile = (special === tile1) ? tile2 : tile1;
+        var special = specials[0];
+        var otherTile = (special === tile1) ? tile2 : tile1;
         
         if (special.type === "choco") {
-            let targetColor = otherTile.color;
+            var targetColor = otherTile.color;
             activateSpecial(special, targetColor);
         } else {
             activateSpecial(special);
@@ -579,177 +585,176 @@ function activateSpecialCombination(specials, tile1, tile2) {
         
         special.color = "blank";
         special.type = "normal";
-        // Don't update element immediately - let cascade animation handle it
     }
 }
 
+// activate special combo
 function activateSpecialCombo(special1, special2) {
     let type1 = special1.type;
     let type2 = special2.type;
-    
+
+    // 🍫 + 🍫
     if (type1 === "choco" && type2 === "choco") {
         clearAllCandies();
-        score += 500;
+        currentScore += 500;
         return;
     }
-    
+
+    // 🍫 + ⚡
     if (type1 === "choco" && (type2 === "striped-h" || type2 === "striped-v")) {
-        let bomb = special1;
         let striped = special2;
-        let targetColor = bomb.color;
+        let targetColor = striped.color;   
         removeAllColor(targetColor, "striped-" + (striped.type === "striped-h" ? "v" : "h"));
-        score += 300;
+        currentScore += 300;
         return;
     }
-    
+
     if (type2 === "choco" && (type1 === "striped-h" || type1 === "striped-v")) {
-        let bomb = special2;
         let striped = special1;
-        let targetColor = bomb.color;
+        let targetColor = striped.color;   
         removeAllColor(targetColor, "striped-" + (striped.type === "striped-h" ? "v" : "h"));
-        score += 300;
+        currentScore += 300;
         return;
     }
-    
+
+    // 🍫 + 💣
     if (type1 === "choco" && type2 === "wrapped") {
-        let bomb = special1;
-        let targetColor = bomb.color;
+        let targetColor = special2.color;   
         removeAllColor(targetColor, "wrapped");
-        score += 300;
+        currentScore += 300;
         return;
     }
-    
+
     if (type2 === "choco" && type1 === "wrapped") {
-        let bomb = special2;
-        let targetColor = bomb.color;
+        let targetColor = special1.color;   
         removeAllColor(targetColor, "wrapped");
-        score += 300;
+        currentScore += 300;
         return;
     }
-    
+
+    // ⚡ + 💣
     if ((type1 === "striped-h" || type1 === "striped-v") && type2 === "wrapped") {
         clearStripedWrappedCombo(special1, special2);
-        score += 250;
+        currentScore += 250;
         return;
     }
-    
+
     if ((type2 === "striped-h" || type2 === "striped-v") && type1 === "wrapped") {
         clearStripedWrappedCombo(special2, special1);
-        score += 250;
+        currentScore += 250;
         return;
     }
-    
-    if ((type1 === "striped-h" || type1 === "striped-v") && 
-        (type2 === "striped-h" || type2 === "striped-v")) {
+
+    // ⚡ + ⚡
+    if ((type1.includes("striped")) && (type2.includes("striped"))) {
         activateSpecial(special1);
         activateSpecial(special2);
-        score += 200;
+        currentScore += 200;
         return;
     }
-    
+
+    // 💣 + 💣
     if (type1 === "wrapped" && type2 === "wrapped") {
         activateSpecial(special1);
         activateSpecial(special2);
-        score += 200;
+        currentScore += 200;
         return;
     }
-    
+
+    // default
     activateSpecial(special1);
     activateSpecial(special2);
     score += 100;
 }
 
+// clear all candies
 function clearAllCandies() {
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns; c++) {
-            if (!board[r][c].isBlank()) {
-                board[r][c].color = "blank";
-                board[r][c].type = "normal";
-                // Don't update element immediately - let cascade animation handle it
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns; c++) {
+            if (!gameBoard[r][c].isBlank()) {
+                gameBoard[r][c].color = "blank";
+                gameBoard[r][c].type = "normal";
             }
         }
     }
 }
 
+// clear striped wrapped combo
 function clearStripedWrappedCombo(striped, wrapped) {
     activateSpecial(striped);
     activateSpecial(wrapped);
 }
 
-function activateSpecial(tile, targetColor = null) {
+// activate special candy
+function activateSpecial(tile, targetColor) {
     if (tile.isBlank()) return;
     
     switch(tile.type) {
         case "striped-h": 
             clearEntireRow(tile); 
-            score += 10 * (columns - 2);
+            currentScore += 10 * (boardColumns - 2); 
             break;
         case "striped-v": 
             clearEntireColumn(tile); 
-            score += 10 * (rows - 2);
+            currentScore += 10 * (boardRows - 2); 
             break;
         case "wrapped": 
             explode3x3(tile); 
-            score += 10 * 8;
+            currentScore += 80; 
             break;
         case "choco": 
-            let colorToRemove = targetColor || tile.color;
-            // Safety check: ensure we have a valid color
-            if (colorToRemove && colorToRemove !== "blank") {
-                removeAllColor(colorToRemove);
-            }
+            var colorToRemove = targetColor || tile.color;
+            if (colorToRemove && colorToRemove !== "blank") { removeAllColor(colorToRemove); }
             break;
     }
 }
 
+// clear entire row
 function clearEntireRow(tile) {
-    for (let c = 0; c < columns; c++) {
-        let t = board[tile.row][c];
+    for (var c = 0; c < boardColumns; c++) {
+        var t = gameBoard[tile.row][c];
         if (!t.isBlank()) {
             t.color = "blank";
             t.type = "normal";
-            // Don't update element immediately - let cascade animation handle it
         }
     }
 }
 
+// clear entire column
 function clearEntireColumn(tile) {
-    for (let r = 0; r < rows; r++) {
-        let t = board[r][tile.col];
+    for (var r = 0; r < boardRows; r++) {
+        var t = gameBoard[r][tile.col];
         if (!t.isBlank()) {
             t.color = "blank";
             t.type = "normal";
-            // Don't update element immediately - let cascade animation handle it
         }
     }
 }
 
+// explode 3x3 area
 function explode3x3(tile) {
-    for (let i = -1; i <= 1; i++) {
-        for (let j = -1; j <= 1; j++) {
-            let nr = tile.row + i;
-            let nc = tile.col + j;
-            if (nr >= 0 && nr < rows && nc >= 0 && nc < columns) {
-                let t = board[nr][nc];
+    for (var i = -1; i <= 1; i++) {
+        for (var j = -1; j <= 1; j++) {
+            var nr = tile.row + i;
+            var nc = tile.col + j;
+            if (nr >= 0 && nr < boardRows && nc >= 0 && nc < boardColumns) {
+                var t = gameBoard[nr][nc];
                 if (!t.isBlank()) {
                     t.color = "blank";
                     t.type = "normal";
-                    // Don't update element immediately - let cascade animation handle it
                 }
             }
         }
     }
 }
 
-function removeAllColor(color, convertTo = null) {
-    // Safety check: don't process invalid colors
-    if (!color || color === "blank") {
-        return;
-    }
+// remove all candies of certain color
+function removeAllColor(color, convertTo) {
+    if (!color || color === "blank") { return; }
     
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns; c++) {
-            let tile = board[r][c];
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns; c++) {
+            var tile = gameBoard[r][c];
             if (tile.color === color && !tile.isBlank()) {
                 if (convertTo && tile.type === "normal") {
                     tile.type = convertTo;
@@ -757,293 +762,196 @@ function removeAllColor(color, convertTo = null) {
                     tile.color = "blank";
                     tile.type = "normal";
                 }
-                // Don't update element immediately - let cascade animation handle it
-                score += 20;
+                currentScore += 20;
             }
         }
     }
 }
 
-// ==================== CASCADE PROCESSING ====================
+// process cascade after match
 async function processCascade() {
-    if (!gameActive) return;
+    if (!isGameActive) return;
     
-    cascadeCounter++;
-    if (cascadeCounter > MAX_CASCADES) {
-        gameState = "idle";
-        cascadeCounter = 0;
+    cascadeCount++;
+    if (cascadeCount > maxCascades) {
+        currentGameState = "idle";
+        cascadeCount = 0;
         return;
     }
     
-    gameState = "checking";
-    
-    let allMatches = findAllMatches();
+    currentGameState = "checking";
+    var allMatches = findAllMatches();
     
     if (allMatches.length === 0) {
-        // Check if there are blank tiles that need to be processed
-        let hasBlankTiles = false;
-        for (let r = 0; r < rows; r++) {
-            for (let c = 0; c < columns; c++) {
-                if (board[r][c].isBlank()) {
-                    hasBlankTiles = true;
-                    break;
-                }
+        var hasBlankTiles = false;
+        for (var r = 0; r < boardRows; r++) {
+            for (var c = 0; c < boardColumns; c++) {
+                if (gameBoard[r][c].isBlank()) { hasBlankTiles = true; break; }
             }
             if (hasBlankTiles) break;
         }
         
         if (hasBlankTiles) {
-            // Process blank tiles even without matches (from special candy activation)
-            gameState = "falling";
-            
-            // Apply gravity
+            currentGameState = "falling";
             applyGravity();
-            
-            // Update visuals after gravity
-            for (let r = 0; r < rows; r++) {
-                for (let c = 0; c < columns; c++) {
-                    updateTileElement(board[r][c]);
-                }
+            for (var r = 0; r < boardRows; r++) {
+                for (var c = 0; c < boardColumns; c++) { updateTileElement(gameBoard[r][c]); }
             }
-            
-            // Refill board
             refillBoard();
-            
-            // Update visuals for new tiles
-            for (let r = 0; r < rows; r++) {
-                for (let c = 0; c < columns; c++) {
-                    updateTileElement(board[r][c]);
-                }
+            for (var r = 0; r < boardRows; r++) {
+                for (var c = 0; c < boardColumns; c++) { updateTileElement(gameBoard[r][c]); }
             }
-            
-            // Continue cascade to check for new matches
-            setTimeout(() => {
-                processCascade();
-            }, ANIMATION_DURATION);
+            setTimeout(function() { processCascade(); }, animationDuration);
         } else {
-            // No matches and no blank tiles - cascade is complete
-            gameState = "idle";
-            cascadeCounter = 0;
-            setTimeout(() => {
-                if (gameState === "idle" && gameActive) {
-                    checkGameOver();
-                }
+            currentGameState = "idle";
+            cascadeCount = 0;
+            setTimeout(function() {
+                if (currentGameState === "idle" && isGameActive) { checkGameOver(); }
             }, 100);
         }
         return;
     }
     
-    gameState = "activating";
+    currentGameState = "activating";
+    var tilesToClear = new Set();
+    var createdSpecials = [];
+    var processedTiles = new Set();
+    var existingSpecialsInMatches = [];
     
-    // CORRECT FLOW:
-    // 1. Create special candies FIRST (update data)
-    // 2. Mark remaining tiles for clearing
-    // 3. Animate clearing
-    // 4. Clear tiles (update data)
-    // 5. Activate existing specials in matches
-    // 6. Apply gravity (update data)
-    // 7. Animate falling
-    // 8. Refill (update data)
-    
-    let tilesToClear = new Set();
-    let createdSpecials = [];
-    let processedTiles = new Set(); // Prevent duplicate processing
-    let existingSpecialsInMatches = []; // Track existing specials to activate
-    
-    // STEP 1: Create special candies and mark tiles to clear
-    allMatches.forEach(match => {
-        // Skip if this match was already processed
-        let alreadyProcessed = match.some(tile => processedTiles.has(tile.getId()));
-        if (alreadyProcessed && match.length <= 3) {
-            return; // Skip duplicate small matches
-        }
+    allMatches.forEach(function(match) {
+        var alreadyProcessed = match.some(function(tile) { return processedTiles.has(tile.getId()); });
+        if (alreadyProcessed && match.length <= 3) { return; }
         
-        let info = analyzeMatch(match);
-        let specialTile = null;
+        var info = analyzeMatch(match);
+        var specialTile = null;
         
-        // FIRST: Check if match contains existing special candy
-        let existingSpecial = null;
-        match.forEach(tile => {
-            if (tile.isSpecial() && !existingSpecial) {
-                existingSpecial = tile;
-            }
+        var existingSpecial = null;
+        match.forEach(function(tile) {
+            if (tile.isSpecial() && !existingSpecial) { existingSpecial = tile; }
         });
         
-        // If match has existing special, activate it
-        if (existingSpecial) {
-            existingSpecialsInMatches.push(existingSpecial);
-        }
+        if (existingSpecial) { existingSpecialsInMatches.push(existingSpecial); }
         
-        // Create special candy based on match type (only if no existing special)
+        // create special candy based on match type
         if (!existingSpecial) {
             if (info.type === "5-row") {
                 specialTile = findCenterTile(match);
-                // Protect: don't overwrite if already special
-                if (specialTile.type === "normal") {
-                    specialTile.type = "choco";
-                }
-                score += 100;
-            } 
-            else if (info.type === "L/T") {
+                if (specialTile.type === "normal") { specialTile.type = "choco"; }
+                currentScore += 100;
+            } else if (info.type === "L/T") {
                 specialTile = match.intersectionTile;
-                if (!specialTile) {
-                    specialTile = findCenterTile(match);
-                }
-                // Protect: don't overwrite if already special
-                if (specialTile.type === "normal") {
-                    specialTile.type = "wrapped";
-                }
-                score += 60;
-            } 
-            else if (info.type === "4-row") {
+                if (!specialTile) { specialTile = findCenterTile(match); }
+                if (specialTile.type === "normal") { specialTile.type = "wrapped"; }
+                currentScore += 60;
+            } else if (info.type === "4-row") {
                 specialTile = findCenterTile(match);
-                // Protect: don't overwrite if already special
-                // Horizontal match → horizontal striped candy
-                // Vertical match → vertical striped candy
-                if (specialTile.type === "normal") {
-                    specialTile.type = (info.orientation === "horizontal") ? "striped-h" : "striped-v";
-                }
-                score += 60;
-            } 
-            else {
-                score += 30;
-            }
-        } else {
-            // Match contains existing special - just add score
-            score += 30;
-        }
+                if (specialTile.type === "normal") { specialTile.type = (info.orientation === "horizontal") ? "striped-h" : "striped-v"; }
+                currentScore += 60;
+            } else { currentScore += 30; }
+        } else { currentScore += 30; }
         
-        // Mark all tiles EXCEPT the special tile for clearing
-        match.forEach(tile => {
-            if (tile !== specialTile && 
-                tile !== existingSpecial && 
-                !createdSpecials.includes(tile) &&
-                !existingSpecialsInMatches.includes(tile)) {
+        match.forEach(function(tile) {
+            if (tile !== specialTile && tile !== existingSpecial && !createdSpecials.includes(tile) && !existingSpecialsInMatches.includes(tile)) {
                 tilesToClear.add(tile);
             }
-            processedTiles.add(tile.getId()); // Mark as processed
+            processedTiles.add(tile.getId());
         });
         
-        // Track created special
         if (specialTile && !createdSpecials.includes(specialTile)) {
             createdSpecials.push(specialTile);
+            playSpecialSound();
         }
     });
     
-    // STEP 2: Activate existing specials FIRST (they clear additional tiles)
+    // activate existing specials
     if (existingSpecialsInMatches.length > 0) {
-        existingSpecialsInMatches.forEach(tile => {
-            // Activate the special - this will clear tiles
+        existingSpecialsInMatches.forEach(function(tile) {
             activateSpecial(tile);
-            // Mark the special tile itself for clearing after activation
             tilesToClear.add(tile);
         });
+        playSpecialSound();
     }
     
-    // Collect ALL blank tiles (including those cleared by special activation)
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns; c++) {
-            if (board[r][c].isBlank() && !tilesToClear.has(board[r][c])) {
-                tilesToClear.add(board[r][c]);
+    // collect all blank tiles
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns; c++) {
+            if (gameBoard[r][c].isBlank() && !tilesToClear.has(gameBoard[r][c])) {
+                tilesToClear.add(gameBoard[r][c]);
             }
         }
     }
     
-    // STEP 3: Animate clearing
-    let tilesArray = Array.from(tilesToClear);
+    // animate clear
+    var tilesArray = Array.from(tilesToClear);
     if (tilesArray.length > 0) {
         await AnimationController.animateClear(tilesArray);
+        playCrushSound(tilesArray.length);
     }
     
-    // STEP 4: NOW clear tiles (update data AFTER animation)
-    tilesToClear.forEach(tile => {
+    // clear tiles
+    tilesToClear.forEach(function(tile) {
         tile.color = "blank";
         tile.type = "normal";
     });
     
-    // STEP 5: Update all visuals after data changes
-    createdSpecials.forEach(tile => {
-        updateTileElement(tile);
-    });
-    tilesToClear.forEach(tile => {
-        updateTileElement(tile);
-    });
-    
+    createdSpecials.forEach(function(tile) { updateTileElement(tile); });
+    tilesToClear.forEach(function(tile) { updateTileElement(tile); });
     updateUI();
     
-    // STEP 6: Calculate fall distances BEFORE applying gravity
-    let fallDistances = [];
-    for (let c = 0; c < columns; c++) {
-        let writeRow = rows - 1;
-        
-        for (let r = rows - 1; r >= 0; r--) {
-            if (!board[r][c].isBlank()) {
+    // calculate fall distances
+    var fallDistances = [];
+    for (var c = 0; c < boardColumns; c++) {
+        var writeRow = boardRows - 1;
+        for (var r = boardRows - 1; r >= 0; r--) {
+            if (!gameBoard[r][c].isBlank()) {
                 if (r !== writeRow) {
-                    // Record the fall distance for this tile
-                    let distance = (writeRow - r) * 50; // 50px per row
-                    fallDistances.push({
-                        tile: board[r][c],
-                        distance: distance,
-                        targetRow: writeRow
-                    });
+                    var distance = (writeRow - r) * 50;
+                    fallDistances.push({ tile: gameBoard[r][c], distance: distance, targetRow: writeRow });
                 }
                 writeRow--;
             }
         }
     }
     
-    // STEP 7: Apply gravity (update data)
     applyGravity();
     
-    // STEP 8: Animate the falling using pre-calculated distances
-    if (fallDistances.length > 0) {
-        await AnimationController.animateFallWithDistances(fallDistances);
+    if (fallDistances.length > 0) { await AnimationController.animateFallWithDistances(fallDistances); }
+    
+    // update visuals after gravity
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns; c++) { updateTileElement(gameBoard[r][c]); }
     }
     
-    // STEP 9: Update visuals after gravity
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns; c++) {
-            updateTileElement(board[r][c]);
-        }
-    }
-    
-    // STEP 9: Refill board (update data)
     refillBoard();
     
-    // STEP 10: Update visuals for new tiles
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns; c++) {
-            updateTileElement(board[r][c]);
-        }
+    // update new tiles
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns; c++) { updateTileElement(gameBoard[r][c]); }
     }
     
-    // Continue cascade with proper timing
-    setTimeout(() => {
-        processCascade();
-    }, ANIMATION_DURATION);
+    setTimeout(function() { processCascade(); }, animationDuration);
 }
 
+// find center tile of match
 function findCenterTile(match) {
-    // Sort spatially to find true center
-    match.sort((a, b) => a.row - b.row || a.col - b.col);
+    match.sort(function(a, b) { return a.row - b.row || a.col - b.col; });
     return match[Math.floor(match.length / 2)];
 }
 
-// ==================== GRAVITY & REFILL ====================
+// apply gravity
 function applyGravity() {
-    for (let c = 0; c < columns; c++) {
-        let writeRow = rows - 1;
-        
-        for (let r = rows - 1; r >= 0; r--) {
-            if (!board[r][c].isBlank()) {
+    for (var c = 0; c < boardColumns; c++) {
+        var writeRow = boardRows - 1;
+        for (var r = boardRows - 1; r >= 0; r--) {
+            if (!gameBoard[r][c].isBlank()) {
                 if (r !== writeRow) {
-                    board[writeRow][c].color = board[r][c].color;
-                    board[writeRow][c].type = board[r][c].type;
-                    updateTileElement(board[writeRow][c]);
+                    gameBoard[writeRow][c].color = gameBoard[r][c].color;
+                    gameBoard[writeRow][c].type = gameBoard[r][c].type;
+                    updateTileElement(gameBoard[writeRow][c]);
                     
-                    board[r][c].color = "blank";
-                    board[r][c].type = "normal";
-                    updateTileElement(board[r][c]);
+                    gameBoard[r][c].color = "blank";
+                    gameBoard[r][c].type = "normal";
+                    updateTileElement(gameBoard[r][c]);
                 }
                 writeRow--;
             }
@@ -1051,37 +959,34 @@ function applyGravity() {
     }
 }
 
+// refill board with new candies
 function refillBoard() {
-    let newTiles = [];
-    for (let c = 0; c < columns; c++) {
-        for (let r = 0; r < rows; r++) {
-            if (board[r][c].isBlank()) {
-                board[r][c].color = randomCandy();
-                board[r][c].type = "normal";
-                updateTileElement(board[r][c]);
-                newTiles.push(board[r][c]);
+    var newTiles = [];
+    for (var c = 0; c < boardColumns; c++) {
+        for (var r = 0; r < boardRows; r++) {
+            if (gameBoard[r][c].isBlank()) {
+                gameBoard[r][c].color = randomCandy();
+                gameBoard[r][c].type = "normal";
+                updateTileElement(gameBoard[r][c]);
+                newTiles.push(gameBoard[r][c]);
             }
         }
     }
     return newTiles;
 }
 
-// ==================== VALIDATION ====================
+// check if board has matches
 function checkBoardForMatches() {
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns - 2; c++) {
-            if (!board[r][c].isBlank() &&
-                board[r][c].color === board[r][c+1].color &&
-                board[r][c].color === board[r][c+2].color) {
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns - 2; c++) {
+            if (!gameBoard[r][c].isBlank() && gameBoard[r][c].color === gameBoard[r][c+1].color && gameBoard[r][c].color === gameBoard[r][c+2].color) {
                 return true;
             }
         }
     }
-    for (let c = 0; c < columns; c++) {
-        for (let r = 0; r < rows - 2; r++) {
-            if (!board[r][c].isBlank() &&
-                board[r][c].color === board[r+1][c].color &&
-                board[r][c].color === board[r+2][c].color) {
+    for (var c = 0; c < boardColumns; c++) {
+        for (var r = 0; r < boardRows - 2; r++) {
+            if (!gameBoard[r][c].isBlank() && gameBoard[r][c].color === gameBoard[r+1][c].color && gameBoard[r][c].color === gameBoard[r+2][c].color) {
                 return true;
             }
         }
@@ -1089,26 +994,28 @@ function checkBoardForMatches() {
     return false;
 }
 
+// check if valid moves exist
 function hasValidMoves() {
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns; c++) {
-            if (c + 1 < columns && wouldCreateMatch(board[r][c], board[r][c+1])) return true;
-            if (r + 1 < rows && wouldCreateMatch(board[r][c], board[r+1][c])) return true;
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns; c++) {
+            if (c + 1 < boardColumns && wouldCreateMatch(gameBoard[r][c], gameBoard[r][c+1])) return true;
+            if (r + 1 < boardRows && wouldCreateMatch(gameBoard[r][c], gameBoard[r+1][c])) return true;
         }
     }
     return false;
 }
 
+// check if swap would create match
 function wouldCreateMatch(tile1, tile2) {
     if (tile1.isBlank() || tile2.isBlank()) return false;
     
-    let tempColor1 = tile1.color, tempType1 = tile1.type;
-    let tempColor2 = tile2.color, tempType2 = tile2.type;
+    var tempColor1 = tile1.color, tempType1 = tile1.type;
+    var tempColor2 = tile2.color, tempType2 = tile2.type;
     
     tile1.color = tempColor2; tile1.type = tempType2;
     tile2.color = tempColor1; tile2.type = tempType1;
     
-    let hasMatch = checkBoardForMatches();
+    var hasMatch = checkBoardForMatches();
     
     tile1.color = tempColor1; tile1.type = tempType1;
     tile2.color = tempColor2; tile2.type = tempType2;
@@ -1116,72 +1023,99 @@ function wouldCreateMatch(tile1, tile2) {
     return hasMatch;
 }
 
+// shuffle board
 function shuffleBoard() {
-    gameState = "falling";
-    for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < columns; c++) {
-            board[r][c].color = randomCandy();
-            board[r][c].type = "normal";
-            updateTileElement(board[r][c]);
+    currentGameState = "falling";
+    for (var r = 0; r < boardRows; r++) {
+        for (var c = 0; c < boardColumns; c++) {
+            gameBoard[r][c].color = randomCandy();
+            gameBoard[r][c].type = "normal";
+            updateTileElement(gameBoard[r][c]);
         }
     }
-    setTimeout(() => processCascade(), 100);
+    setTimeout(function() { processCascade(); }, 100);
 }
 
-// ==================== GAME OVER ====================
-function checkWinCondition() {
-    let targetScore = difficultyConfig[currentDifficulty].targetScore;
-    
-    if (score >= targetScore) {
-        gameActive = false;
-        gameState = "gameover";
-        clearInterval(timerInterval);
+// check win condition
+    function checkWinCondition() {
+        var targetScore = difficultySettings[chosenDifficulty].targetScore;
         
-        let message = `🎉 Congratulations!\n`;
-        message += `${difficultyConfig[currentDifficulty].name} Mode Complete!\n`;
-        message += `Final Score: ${score}\n`;
-        message += `Target: ${targetScore}\n`;
-        
-        setTimeout(() => {
-            alert(message + "\n\nTry a harder difficulty!");
-            startLevel(currentDifficulty);
-        }, 300);
-        
-        return true;
+        if (currentScore >= targetScore) {
+            isGameActive = false;
+            currentGameState = "gameover";
+            clearInterval(gameTimer);
+            
+            // Update high score if beaten
+            if (currentScore > highScores[chosenDifficulty]) {
+                highScores[chosenDifficulty] = currentScore;
+                localStorage.setItem("candyCrushHighScore_" + chosenDifficulty, currentScore.toString());
+            }
+            
+            var message = "Congratulations!\n" + difficultySettings[chosenDifficulty].name + " Mode Complete!\nFinal Score: " + currentScore + "\nTarget: " + targetScore;
+            
+            // Determine next difficulty
+            var nextDifficulty;
+            if (chosenDifficulty === "easy") {
+                nextDifficulty = "medium";
+            } else if (chosenDifficulty === "medium") {
+                nextDifficulty = "hard";
+            } else {
+                // If hard is completed, restart hard or show completion
+                nextDifficulty = "hard";
+                message += "\n\nYou've completed all difficulties!";
+            }
+            
+            message += "\nHigh Score: " + highScores[chosenDifficulty];
+            
+            setTimeout(function() {
+                if (chosenDifficulty !== "hard") {
+                    alert(message + "\n\nMoving to " + difficultySettings[nextDifficulty].name + "!");
+                    startLevel(nextDifficulty, false); // false = don't reset score - carry over score to next level
+                } else {
+                    alert(message);
+                    // Optionally restart hard level or go back to easy
+                    startLevel("easy", true); // true = reset score when restarting
+                }
+            }, 300);
+            
+            return true;
+        }
+        return false;
     }
-    return false;
-}
 
+// check game over
 function checkGameOver() {
     if (hasValidMoves()) return;
     if (checkWinCondition()) return;
     
-    if (movesLeft > 0 && timeLeft > 0) shuffleBoard();
-    else endGame("😢 No More Moves!");
+    if (movesRemaining > 0 && timeRemaining > 0) shuffleBoard();
+    else endGame("No More Moves!");
 }
 
-function endGame(msg) {
-    if (!gameActive) return;
-    gameActive = false;
-    gameState = "gameover";
-    clearInterval(timerInterval);
-    
-    let targetScore = difficultyConfig[currentDifficulty].targetScore;
-    let message = `${msg}\n`;
-    message += `Final Score: ${score}\n`;
-    message += `Target Score: ${targetScore}\n`;
-    
-    if (score >= targetScore) {
-        message += `\n✅ You reached the target!`;
-    } else {
-        message += `\n❌ You didn't reach the target.`;
-    }
-    
-    message += `\n\nTry again?`;
-    
-    setTimeout(() => {
-        if (confirm(message)) {
-            startLevel(currentDifficulty);
+// end game
+    function endGame(msg) {
+        if (!isGameActive) return;
+        isGameActive = false;
+        currentGameState = "gameover";
+        clearInterval(gameTimer);
+        
+        var targetScore = difficultySettings[chosenDifficulty].targetScore;
+        
+        // Update high score if beaten
+        if (currentScore > highScores[chosenDifficulty]) {
+            highScores[chosenDifficulty] = currentScore;
+            localStorage.setItem("candyCrushHighScore_" + chosenDifficulty, currentScore.toString());
         }
+        
+        var message = msg + "\nFinal Score: " + currentScore + "\nTarget Score: " + targetScore;
+        message += "\nHigh Score: " + highScores[chosenDifficulty];
+        
+        if (currentScore >= targetScore) { message += "\nYou reached the target!"; }
+        else { message += "\nYou didn't reach the target."; }
+        
+        message += "\n\nTry again?";
+        
+    setTimeout(function() {
+        if (confirm(message)) { startLevel(chosenDifficulty, true); }
     }, 300);
-}
+    }
